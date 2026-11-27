@@ -130,8 +130,53 @@ class MyCoolTable { ... }
 ```
 
 ### Richtype Validation
-For cases where the richtype logic can be expressed using only an annotation, a validator can be used for the tests.
+Jakarta Validations are validated automatically on database insertion, in order to enforce it earlier, a custom validatior can be invoked in the richtypes constructor.
 
+In practice, the validation function can be hidden behind a `SingleValue<T>` interface. The interface provides a default `validate()` method that validates the instance using the default validator. If any constraint is violated, a `ConstraintViolationException` is thrown.
+
+```java
+import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
+
+public interface SingleValue<T> {
+
+    Validator VALIDATOR =
+        Validation.buildDefaultValidatorFactory().getValidator();
+
+    T value();
+
+    default void validate() {
+        var violations = VALIDATOR.validate(this);
+
+        if (!violations.isEmpty()) {
+            throw new ConstraintViolationException(violations);
+        }
+    }
+}
+```
+
+Validation constraints such as `@NotNull`, `@NotBlank`, `@Size`, `@Pattern` and `@Email` can be declared directly on the rich type's attributes.
+
+The `validate()` method must be called in the constructor after all attributes have been initialized, ensuring that an invalid instance cannot be constructed through that constructor.
+
+```java
+@Embeddable
+public record Email(
+    @NotBlank
+    @jakarta.validation.constraints.Email
+    String value
+) implements SingleValue<String> {
+
+    public Email(String value) {
+        this.value = value;
+        validate();
+    }
+}
+```
+
+
+If the validation is not done in the constructor, it can also be manually tested using the custom validator in the test:
 ```java
 private final Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
 ```
@@ -143,6 +188,28 @@ Set<ConstraintViolation<Email>> violations = validator.validate(email);
 
 assertTrue(violations.isEmpty());
 ```
+
+Otherwise, `ConstraintViolationException` could be expected to test the automatic validation.
+
+#### Cascaded Validation
+
+Use `@Valid` to propagate Jakarta Validation to nested objects.
+
+```java
+@Embedded
+@NotNull
+@Valid
+private Email email;
+
+@ElementCollection
+private List<@Valid Address> addresses;
+```
+
+- `@NotNull`: Validates that the reference is not null.
+- `@Valid`: Validates the constraints within the referenced object.
+- `validate()` in the constructor: Enforces constraints immediately upon instantiation.
+
+Constructor validation and persistence-time validation are independent. Using both can result in repeated validation.
 
 ### Exceptions
 
@@ -176,8 +243,14 @@ public class DataConstraintViolationException extends RuntimeException {
 }
 ```
 ## Persistence
+
 ### Repository
-Responsible for persisting entities to the database. This is where queries are defined as well. Often times, it is more efficient to use the generated queries.
+Responsible for persisting entities to the database. This is where queries are defined as well. Often times, it is more efficient to use the generated queries, such as:
+- findBy
+- countBy
+- existsBy
+- delteBy
+- ...
 
 ```java
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -185,7 +258,7 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 public interface CustomerRepository extends JpaRepository<Customer, Customer.CustomerId> {
-  public Customer findByFirstnameAndLastname(String firstname, String lastname);
+  public Optional<Customer> findByFirstnameAndLastname(String firstname, String lastname);
   
   // for more complex queries: (named parameters as :<name>)
   @Query("""
@@ -194,7 +267,6 @@ public interface CustomerRepository extends JpaRepository<Customer, Customer.Cus
        JOIN c.rentals r
        WHERE r.price > :price
        """)
-List<Customer> findCustomersWithRentalsAbove( BigDecimal price);
 
 	// for projections (where you select a specific field from the return value):
 	@Query("""
@@ -205,16 +277,40 @@ List<Customer> findCustomersWithRentalsAbove( BigDecimal price);
 	}
 ```
 
+### Lists
+The return value of queries targeting collections can be a any generic list, such as List/Set/Slice/Page:
+
+```java
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+@Repository
+public interface CustomerRepository extends JpaRepository<Customer, Customer.CustomerId> {
+  
+  public Slice<Customer> findCustomersWithRentalsAbove(BigDecimal price);
+
+}
+````
+
 ### Projections
 Used to select specific fields as the return-values of queries.
+
 ```java
 package spengergasse;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
 
 public record Projection(String firstname, int grade) {}
+
+@Repository
+public interface CustomerRepository extends JpaRepository<Customer, Customer.CustomerId> {
+  Optional<T> findByXXXProjected(XXX, T.class);
+}
 ```
 
+
 ### Entity
-Needs @Entity and @Id or @EmbeddedId; @Table is optional but recommended.
+Needs `@Entity` and `@Id` or `@EmbeddedId`; `@Table` is optional but recommended.
 Technical attributes like id are most likely not represented in the UML class diagram!
 
 ```java
@@ -247,6 +343,7 @@ public record Address() {}
 ```
 
 If one type of value object occurs in an owner-entity multiple times, the attributes and associations must be overriden, to prevent duplicate columns:
+
 ```java
 /** An Entity to which the Embeddable has a ManyToOne relation */
 @Entity
@@ -315,6 +412,34 @@ public class Employee {
 }
 ```
 
+#### New embedding of multiple embeddables
+
+There is a new Hibernate feature as an alternative to `AttributeOverrides`:
+
+```java
+import org.hibernate.annotations.EmbeddedColumnNaming;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Embedded;
+
+
+@Entity
+public class Person {
+
+  /// ...
+  @Embedded
+  @EmbeddedColumnNaming("home_%s")
+  private Address homeAddress;
+
+  @Embedded
+  @EmbeddedColumnNaming("work_%s")
+  private Address workAddress;
+
+}
+```
+
+Note that this feature does not work for associations.
+
 ### Rich Types
 Represents a type, that should be mapped to a single database column. Implemented via @Embeddable or by providing a @Converter / implements AttributeConverter.
 
@@ -379,7 +504,7 @@ public class GamePlatformConverter implements AttributeConverter<GamePlatform, C
 }
 ```
 ### Basic Attributes
-like do them I guess. If you have a special name that might be reserved, overwrite it with `@Column(name = "...")`
+If you have a special name that might be reserved, overwrite it with `@Column(name = "...")`
 
 ### Inheritance
 #### Single-Table
@@ -474,6 +599,7 @@ LARGEPROJECT:
 | ID  | NAME       | BUDGET |
 | --- | ---------- | ------ |
 | 1   | Accounting | 5000   |
+
 #### Mapped Superclass
 Mapped superclass inheritance also allows inheritance to be used in the object model, when it does not exist in the data model. It is similar to table per class inheritance, but does not allow querying, persisting, or relationships to the superclass. This is like a roll-down.
 ```java
@@ -496,13 +622,53 @@ public class LargeProject extends Project {
 ```
 I don't see why you would ever make use to this for our use-case.
 
+#### Value Objects
+Supported since Hibernate 6.6. Works similarly to single-table inheritance, but without `@Inheritance` or an ID. The parent class can be abstract or concrete.
+
+```java
+@Embeddable
+@DiscriminatorColumn(name = "contact_type")
+public abstract class Contact {
+    private String name;
+}
+
+@Embeddable
+@DiscriminatorValue("EMAIL")
+public class EmailContact extends Contact {
+    private String email;
+}
+
+@Embeddable
+@DiscriminatorValue("PHONE")
+public class PhoneContact extends Contact {
+    private String phoneNumber;
+}
+```
+
+When embedded, the owner table contains the attributes of all subclasses and a discriminator column. Subclass-specific columns must generally be nullable.
+
+When used in an `@ElementCollection`, all subclasses are stored in the same collection table.
+
 ### ForeignKeys
 Mind the necessary configuration of CascadeType s and the optional, but recommended config of the physical @JoinColumn (FK-Constraint). `@ForeignKey(name = "FK_a_b")`
+
+#### Cascade Types
+
+- `PERSIST`: Propagates persistence to referenced entities.
+- `MERGE`: Propagates merging to referenced entities.
+- `REMOVE`: Propagates deletion to referenced entities.
+- `ALL`: Includes all cascade operations.
+- `orphanRemoval = true`: Deletes a child when it is removed from the relationship.
+
+For composition, typically use `PERSIST`, `MERGE` and `REMOVE` on the parent side.
+
+Cascading is independent of relationship ownership.
 
 ### Collections
 
 #### of Entities
 Usually mapped via reverse foreign key or an intermediate table. Mind the declaration of necessary foreign key constraints. Overall, a relationship is always uni-direction, to map the other side, the `mappedBy` attribute must be used.
+
 ##### OneToOne
 ```java
 @Entity
@@ -536,7 +702,7 @@ public class Rental {
 	private @EmbeddedId RentalId id;
 	...
 	@ManyToOne // mind the lack cascade type (only on owning side)
-	@JoinColumn(nullable = false, foreignKey = @ForeignKey(name = "FK_rental_customer"))
+	@JoinColumn(nullable = false, foreignKey = @ForeignKey(name = "FK_rental_customer")) // JoinColumn not actually necessary, but we want to rename the FK here; for uni-directional relationships OneToMany mapings will use a JoinTable by default!
 	private @NotNull Customer customer;
 	...
 }
@@ -546,6 +712,7 @@ public class Rental {
 public class Customer {
 	private @EmbeddedId CustomerId id;
 	...
+  // if the relationship were uni-directional, we would not define it here
 	@OneToMany(mappedBy = "customer", cascade = CascadeType.PERSIST) // other side of relationship
 	private List<Rental> rentals;
 
@@ -568,7 +735,7 @@ public class Affiliation {
             foreignKey = @ForeignKey(name = "FK_affiliation_countries_2_country")
         )
     )
-    private Set<Country> countries = new HashSet<>(3);
+    private List<Country> countries = new ArrayList<>(3);
     ...
 }
 
@@ -577,10 +744,49 @@ public class Affiliation {
 public class Country {
 	@Builder.Default
     @ManyToMany(mappedBy = "countries") // other side of relationship
-    private Set<Affiliation> affiliations = new HashSet<>(20);
+    private List<Affiliation> affiliations = new ArrayList<>(20);
 	...
 }
 ```
+
+##### Recursive Relationships
+
+An entity can reference other instances of its own type.
+
+```java
+@Entity
+public class Comment {
+    @EmbeddedId
+    private CommentId id;
+
+    @ManyToOne(
+        fetch = FetchType.LAZY,
+        cascade = {CascadeType.PERSIST, CascadeType.MERGE}
+    )
+    @JoinColumn(
+        name = "parent_id",
+        foreignKey = @ForeignKey(name = "FK_comment_parent")
+    )
+    private Comment parent;
+
+    @OneToMany(
+        mappedBy = "parent",
+        fetch = FetchType.LAZY,
+        cascade = {
+            CascadeType.PERSIST,
+            CascadeType.MERGE,
+            CascadeType.REMOVE
+        }
+    )
+    private List<@Valid Comment> subcomments = new ArrayList<>();
+}
+```
+
+- The parent must be nullable to allow root comments.
+- Deleting a parent deletes its subcomments recursively.
+- Do not cascade REMOVE towards the parent. (!)
+- Both sides of the relationship must be kept consistent manually.
+
 #### of ValueObjects
 Because valueobjects do not have an ID, we create an extra table for the collection with a FK to the owner of the value object.
 ```java
@@ -590,14 +796,9 @@ Because valueobjects do not have an ID, we create an extra table for the collect
         name = "challenge_attachements",
         foreignKey = @ForeignKey(name = "FK_challenge_attachements_2_challenge")
     )
-    private Set<ChallengeAttachment> attachements = new HashSet<>(3);
+    private List<ChallengeAttachment> attachements = new ArrayList<>(3);
 
 ```
-##### _Primary keys in CollectionTable_
-
-The JPA 2.0 specification does not provide a way to define the `Id` in the `Embeddable`. However, to delete or update an element of the `ElementCollection` mapping, some unique _key_ is normally required. Otherwise, on every update the JPA provider would need to delete everything from the `CollectionTable` for the `Entity`, and then insert the values back. So, the JPA provider will most likely assume that the combination of all of the fields in the `Embeddable` are unique, in combination with the foreign key (`JoinColumn`(s)). This however could be inefficient, or just not feasible if the `Embeddable` is big, or complex.
-
-Some JPA providers may allow the `Id` to be specified in the `Embeddable`, to resolve this issue. Note in this case the `Id` only needs to be unique for the collection, not the table, as the foreign key is included. Some may also allow the `unique` option on the `CollectionTable` to be used for this. Otherwise, if your `Embeddable` is complex, you may consider making it an `Entity` and use a `OneToMany` instead.
 
 ## Optimistic Locking
 Every entity that also has a repository and where it generally makes sense (does not just inherit all attributes from parent etc.) must have a version field for optimistic locking.
