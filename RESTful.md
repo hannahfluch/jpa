@@ -28,9 +28,14 @@ public class ArtistController {
         @Valid @RequestBody CreateArtistCommand command
     ) {
         var created = artistService.create(command);
-        var location = URI.create("/api/artists/" + created.artistName());
+        var self = linkTo(methodOn(ArtistController.class).getArtist(created.name())).withSelfRel()
+            .andAffordance(afford(methodOn(ArtistController.class).replaceArtist(created.name())));
+        var collection = linkTo(methodOn(ArtistController.class).getArtists()).withRel("collection");
 
-        return ResponseEntity.created(location).body(created);
+        var model = EntityModel.of(created, self, collection);
+
+
+        return ResponseEntity.created(self.toUri()).body(model);
     }
 
     @PutMapping("/{artistName}")
@@ -506,7 +511,19 @@ private final SlicedResourcesAssembler<ChallengeDto> slicedAssembler;
 @GetMapping
 public ResponseEntity<SlicedModel<EntityModel<ChallengeDto>>> getChallenges(Pageable pageable) {
     var challenges = challengeService.getChallenges(pageable);
-    var model = slicedAssembler.toModel(challenges, challengeAssembler::dtoToModel);
+    var model = slicedAssembler.toModel(challenges, dto -> {
+        var id = dto.id().id();
+
+        var self = linkTo(methodOn(ChallengeController.class).getChallenge(id)).withSelfRel()
+            .andAffordance(afford(methodOn(ChallengeController.class).deleteChallenge(id)))
+            .andAffordance(afford(methodOn(ChallengeController.class).patchChallenge(id, null)))
+            .andAffordance(afford(methodOn(ChallengeController.class).solveChallenge(id, null, null)));
+
+        var collection = linkTo(methodOn(ChallengeController.class).getChallenges(null)).withRel("collection");
+        var solves = linkTo(methodOn(ChallengeController.class).getSolves(id, null)).withRel("solves");
+
+        return EntityModel.of(dto, self, collection, solves);
+    });
 
     return challenges.isEmpty()
         ? ResponseEntity.noContent().build()
@@ -563,9 +580,17 @@ public ResponseEntity<?> createChallenge(
         return ResponseEntity.badRequest().body(RequestErrorDto.from(bindingResult));
     }
 
-    var challenge = challengeService.create(cmd);
-    var model = challengeAssembler.toModel(challenge);
-    var self = model.getRequiredLink("self");
+    var dto = challengeService.create(cmd);
+    var id = dto .id().id();
+    var self = linkTo(methodOn(ChallengeController.class).getChallenge(id)).withSelfRel()
+        .andAffordance(afford(methodOn(ChallengeController.class).deleteChallenge(id)))
+        .andAffordance(afford(methodOn(ChallengeController.class).patchChallenge(id, null)))
+        .andAffordance(afford(methodOn(ChallengeController.class).solveChallenge(id, null, null)));
+
+    var collection = linkTo(methodOn(ChallengeController.class).getChallenges(null)).withRel("collection");
+    var solves = linkTo(methodOn(ChallengeController.class).getSolves(id, null)).withRel("solves");
+
+    var model = EntityModel.of(dto, self, collection, solves);
 
     return ResponseEntity.created(self.toUri()).body(model);
 }
