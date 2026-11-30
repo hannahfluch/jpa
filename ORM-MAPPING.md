@@ -132,33 +132,43 @@ class MyCoolTable { ... }
 ### Richtype Validation
 Jakarta Validations are validated automatically on database insertion, in order to enforce it earlier, a custom validatior can be invoked in the richtypes constructor.
 
-In practice, the validation function can be hidden behind a `SingleValue<T>` interface. The interface provides a default `validate()` method that validates the instance using the default validator. If any constraint is violated, a `ConstraintViolationException` is thrown.
+In practice, the validation function can be hidden behind a `SingleValue<T>` interface. The interface provides a default `validate(value)` method that validates the value using the default validator. If any constraint is violated, a `ConstraintViolationException` is thrown.
 
 ```java
-import jakarta.validation.ConstraintViolationException;
-import jakarta.validation.Validation;
-import jakarta.validation.Validator;
-
+/**
+ * A rich type: wraps exactly one value and is valid from
+ * its construction on.
+ */
 public interface SingleValue<T> {
-
-    Validator VALIDATOR =
-        Validation.buildDefaultValidatorFactory().getValidator();
-
     T value();
-
-    default void validate() {
-        var violations = VALIDATOR.validate(this);
-
+    /**
+     * Checks a candidate against the Bean Validation
+     * constraints on the {@code value} component. Call it
+     * first in a compact constructor.
+     */
+    default void validate(T value) {
+        var violations =
+                ValidatorHolder.VALIDATOR.validateValue(
+                        getClass(), "value", value);
         if (!violations.isEmpty()) {
-            throw new ConstraintViolationException(violations);
+            throw new ConstraintViolationException(
+                    violations);
         }
+    }
+    // Created on first validation; keeps the Validator
+    // out of the public API.
+    final class ValidatorHolder {
+        private static final Validator VALIDATOR =
+                Validation.buildDefaultValidatorFactory()
+                        .getValidator();
+        private ValidatorHolder() {}
     }
 }
 ```
 
 Validation constraints such as `@NotNull`, `@NotBlank`, `@Size`, `@Pattern` and `@Email` can be declared directly on the rich type's attributes.
 
-The `validate()` method must be called in the constructor after all attributes have been initialized, ensuring that an invalid instance cannot be constructed through that constructor.
+The `validate()` method must be called in the constructor, ensuring that an invalid instance cannot be constructed through that constructor.
 
 ```java
 @Embeddable
@@ -168,8 +178,7 @@ public record Email(
     String value
 ) implements SingleValue<String> {
 
-    public Email(String value) {
-        this.value = value;
+    public Email {
         validate();
     }
 }
@@ -242,6 +251,7 @@ public class DataConstraintViolationException extends RuntimeException {
   }
 }
 ```
+
 ## Persistence
 
 ### Repository
@@ -660,7 +670,7 @@ Mind the necessary configuration of CascadeType s and the optional, but recommen
 - `ALL`: Includes all cascade operations.
 - `orphanRemoval = true`: Deletes a child when it is removed from the relationship.
 
-For composition, typically use `PERSIST`, `MERGE` and `REMOVE` on the parent side.
+For composition, typically use `PERSIST`, `MERGE` and `REMOVE`, as well as `orphanRemoval = true` on the inverse side (`@OneToMany`: holds the collection).
 
 Cascading is independent of relationship ownership.
 
@@ -669,6 +679,20 @@ Cascading is independent of relationship ownership.
 #### of Entities
 Usually mapped via reverse foreign key or an intermediate table. Mind the declaration of necessary foreign key constraints. Overall, a relationship is always uni-direction, to map the other side, the `mappedBy` attribute must be used.
 
+Note that the `owning side` of a relationship is not the owning side in the domain-logic sense. In JPA, it is just the side that is responsible for managing the relation via FK.
+
+Overview of annotations:
+```
+- bidirectional:
+  - @OneToOne: mappedBy (required on inverse side), @JoinColumn (optional on owning side)
+  - @OneToMany (=inverse side): mappedBy (required)
+  - @ManyToOne (=owning side): @JoinColumn (optional)
+- unidirectional:
+  - @OneToOne: @JoinColumn (optional, would be on owning side -> but no JoinTable is created by default)
+  - @OneToMany: @JoinColumn (required, otherwise a JoinTable is created -> specifies field in the referenced table!)
+  - @ManyToOne: @JoinColumn (optional -> but no JoinTable is created by default)
+```
+
 ##### OneToOne
 ```java
 @Entity
@@ -676,6 +700,8 @@ public class Employee {
 	@EmbeddedId
 	private EmplyoeeId id;
 	...
+
+  // owning side of relationship
 	@OneToOne(fetch=FetchType.LAZY) // or eager is fetched a lot
 	@JoinColumn(foreignKey = @ForeignKey(name = "ermwatthesigma" )) // nullable = true/false
 	private Address address;
@@ -687,7 +713,9 @@ public class Address {
 	@EmbeddedId
 	private AddressId id;
 	...
-	@OneToOne(fetch=FetchType.LAZY, mappedBy="address") // other side of relationship
+
+  // inverse side of relationship
+	@OneToOne(fetch=FetchType.LAZY, mappedBy="address")
 	private Employee owner;
 	...
 }
@@ -701,7 +729,9 @@ public class Rental {
 	public record RentalId(@GeneratedValue Long id) implements Serializable {}
 	private @EmbeddedId RentalId id;
 	...
-	@ManyToOne // mind the lack cascade type (only on owning side)
+
+  // owning side of relationship
+	@ManyToOne(cascade = { CascadeType.PERSIST, CascadeType.MERGE })
 	@JoinColumn(nullable = false, foreignKey = @ForeignKey(name = "FK_rental_customer")) // JoinColumn not actually necessary, but we want to rename the FK here; for uni-directional relationships OneToMany mapings will use a JoinTable by default!
 	private @NotNull Customer customer;
 	...
@@ -712,17 +742,21 @@ public class Rental {
 public class Customer {
 	private @EmbeddedId CustomerId id;
 	...
-  // if the relationship were uni-directional, we would not define it here
-	@OneToMany(mappedBy = "customer", cascade = CascadeType.PERSIST) // other side of relationship
+
+  // inverse side of relationship
+	@OneToMany(mappedBy = "customer", cascade = { CascadeType.PERSIST, CascadeType.MERGE })
 	private List<Rental> rentals;
 
 ```
 ##### ManyToMany
+
+There is no differentiation between the two sides, either one can contain the `@JoinTable` annotation.
+
 ```java
 @Entity
 @Table(name="affiliations")
 public class Affiliation {
-    @Builder.Default // default value of builder: new HashSet<>(3)
+    @Builder.Default // default value of builder: new HashSet<>(3); otherwise will be null
     @ManyToMany(cascade = CascadeType.PERSIST)
     @JoinTable( // "Kreuztabelle"
         name = "affiliation_countries",
@@ -797,7 +831,65 @@ Because valueobjects do not have an ID, we create an extra table for the collect
         foreignKey = @ForeignKey(name = "FK_challenge_attachements_2_challenge")
     )
     private List<ChallengeAttachment> attachements = new ArrayList<>(3);
+```
 
+By default, the name of the collection table will be `<name of parent entity>_<name of value object>s`. The column referencing the parent entity (`JoinColumn`) will have the name `<name of parent entity>_id` by default. This can be changed by specifying the `joinColumns` variable in the `@CollectionTable` annotation.
+
+##### bi-directional example
+
+```java
+@Entity
+class Photo {
+    private @Id @GeneratedValue Long id;
+    @ElementCollection
+    @CollectionTable(foreignKey = @ForeignKey(
+            name = "FK_photo_comments_2_photo"))
+    @OrderColumn // adds a seperate column that keeps track of the order of the list
+    private List<@Valid Comment> comments = new ArrayList<>();
+}
+@Embeddable
+record Comment(
+        @NotNull
+        @Column(nullable = false)
+        LocalDateTime creationTs,
+        @NotNull
+        @ManyToOne(cascade = {CascadeType.PERSIST, CascadeType.MERGE},
+                optional = false)
+        @JoinColumn(nullable = false, foreignKey = @ForeignKey(
+                name = "FK_photo_comments_2_users"))
+        User user,
+        @NotNull @Valid
+        @Column(length = CommentText.MAX_LENGTH, nullable = false)
+        CommentText text) {}
+```
+
+Will generate the DDL schema:
+
+```sql
+create table photo (
+    id bigint not null,
+    primary key (id)
+);
+create table photo_comments (
+    comments_order integer not null check ((comments_order>=0)),
+    creation_ts timestamp(6) not null,
+    photo_id bigint not null,
+    user_id bigint not null,
+    text varchar(4096) not null,
+    primary key (comments_order, photo_id)
+);
+create table users (
+    id bigint not null,
+    primary key (id)
+);
+alter table if exists photo_comments
+   add constraint FK_photo_comments_2_users
+   foreign key (user_id)
+   references users;
+alter table if exists photo_comments
+   add constraint FK_photo_comments_2_photo
+   foreign key (photo_id)
+   references photo;
 ```
 
 ## Optimistic Locking
