@@ -13,14 +13,14 @@ public class ArtistController {
 
     @GetMapping
     public ResponseEntity<List<ArtistDto>> getArtists() {
-        return ResponseEntity.ok(artistService.getArtists());
+        var artists = artistService.getArtists();
+        return artists.isEmpty() ? ResponseEntity.noContent().build() : ResponseEntity.ok(artists); // noContent (204) instead of an empty ok (200)
     }
 
     @GetMapping("/{artistName}")
     public ResponseEntity<ArtistDto> getArtist(@PathVariable String artistName) {
-        return artistService.getArtist(artistName)
-            .map(ResponseEntity::ok)
-            .orElse(ResponseEntity.notFound().build());
+        // ResponseEntity.of as a shorthand for the null-check
+        return ResponseEntity.of(artistService.getArtist(artistName));
     }
 
     @PostMapping
@@ -28,14 +28,9 @@ public class ArtistController {
         @Valid @RequestBody CreateArtistCommand command
     ) {
         var created = artistService.create(command);
-        var self = linkTo(methodOn(ArtistController.class).getArtist(created.name())).withSelfRel()
-            .andAffordance(afford(methodOn(ArtistController.class).replaceArtist(created.name())));
-        var collection = linkTo(methodOn(ArtistController.class).getArtists()).withRel("collection");
+        var link = linkTo(methodOn(ArtistController.class).getArtist(created.name())).toUri();
 
-        var model = EntityModel.of(created, self, collection);
-
-
-        return ResponseEntity.created(self.toUri()).body(model);
+        return ResponseEntity.created(link).body(created);
     }
 
     @PutMapping("/{artistName}")
@@ -64,7 +59,7 @@ DELETE  delete resource
 
 ## Path Variables
 
-Path variables are part of the resource identity and are a required part of the request.
+Path variables are part of the resource identity (often an ID) and are a required part of the request.
 
 ```text
 GET /api/performances/{performanceId}
@@ -122,15 +117,14 @@ Example:
 
 ```java
 @GetMapping
-public ResponseEntity<SlicedModel<EntityModel<ChallengeDto>>> getChallenges(
+public ResponseEntity<Slice<ChallengeDto>>> getChallenges(
     Pageable pageable
 ) {
     var challenges = challengeService.getChallenges(pageable);
-    var model = slicedAssembler.toModel(challenges, challengeAssembler::dtoToModel);
 
     return challenges.isEmpty()
         ? ResponseEntity.noContent().build()
-        : ResponseEntity.ok(model);
+        : ResponseEntity.ok(challenges);
 }
 ```
 
@@ -146,7 +140,7 @@ public Slice<ChallengeDto> getChallenges(Pageable pageable) {
 <T> Slice<T> findAllProjectedBy(Class<T> projection, Pageable pageable);
 ```
 
-Use `Slice<T>` is more lightweight. `Page<T>` is heavier because it also calculates total elements and total pages.
+`Slice<T>` is more lightweight. `Page<T>` is heavier because it also calculates total elements and total pages.
 
 
 For HATEOAS endpoints, tests should assert `page.size` and `page.number`:
@@ -228,6 +222,8 @@ public record UpdateArtistCommand(
 
 Commands should be validated with annotations like `@Valid` and `@RequestBody` in the controller.
 
+Both valid and invalid commands should be covered by tests.
+
 ## DTOs
 
 DTOs are output objects of the controller.
@@ -241,7 +237,7 @@ public record ArtistDto(
 ) {}
 ```
 
-Exam note: if mappers are excluded, simple manual construction is fine.
+Because they are often used by other applications, no rich types or domain objects are used.
 
 ## Validation
 
@@ -256,7 +252,7 @@ Use validation annotations on command fields:
 @Valid
 ```
 
-`BindingResult` can be used to catch errors that happen during validation and should always be used in combination with `@Valid`, it must come directly after the validated argument:
+`BindingResult` can be used to catch errors that happen during validation inside the controller endpoint. They should always be used in combination with `@Valid`, it must come directly after the validated argument:
 
 ```java
 @PostMapping
@@ -273,9 +269,11 @@ public ResponseEntity<?> create(
 }
 ```
 
+If no `BindingResult` is used, then the invalid request will be caught by a defined `ExceptionHandler` or if none is defined by Spring itself.
+
 ## Top-Level Arrays
 
-Collections should be abstracted into custom records that wrap the raw collection.
+In production, collections should be abstracted into custom records that wrap the raw collection.
 
 Instead of:
 
@@ -319,7 +317,7 @@ import at.spengergasse.sj2526pos1javaseed.foundation.BadRequestException;
 import lombok.extern.slf4j.Slf4j;
 
 @ControllerAdvice
-@Slf4j
+@Slf4j // for logging (optional)
 public class GlobalControllerAdvice {
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<ProblemDetail> handleBadRequestException(BadRequestException e) {
@@ -366,59 +364,6 @@ Use local handlers for controller-specific business exceptions.
 
 Use global advice for general exceptions.
 
-## Questions
-
-These points should be clarified before implementing a new exam-style REST endpoint in this project.
-
-### Empty Collection Behavior
-
-The example exam expects collection endpoints to return `200 OK` with an empty list when no resources exist.
-
-```java
-mockMvc.perform(get("/api/artists"))
-    .andExpect(status().isOk())
-    .andExpect(content().json("[]"));
-```
-
-Current project controllers often return `204 No Content` for empty slices.
-
-```java
-return challenges.isEmpty()
-    ? ResponseEntity.noContent().build()
-    : ResponseEntity.ok(model);
-```
-
-Clarify which behavior is expected before writing tests:
-
-```text
-Exam/simple REST style: 200 OK + []
-Current project style:   204 No Content
-```
-
-### Location Header Builder
-
-The example exam uses `ServletUriComponentsBuilder` to build the `Location` header after creating a resource.
-
-```java
-var location = ServletUriComponentsBuilder.fromCurrentRequest()
-    .path("/{artistName}")
-    .buildAndExpand(artist.artistName())
-    .toUri();
-
-return ResponseEntity.created(location).body(artist);
-```
-
-The current project often uses the HATEOAS `self` link from the response model.
-
-```java
-var model = challengeAssembler.toModel(challenge);
-var self = model.getRequiredLink("self");
-
-return ResponseEntity.created(self.toUri()).body(model);
-```
-
-Clarify whether a new endpoint should follow plain exam style with `ServletUriComponentsBuilder` or project style with HATEOAS links.
-
 ## HATEOAS
 
 Use HATEOAS when a resource response should tell the client what can be done next:
@@ -428,6 +373,27 @@ Use HATEOAS when a resource response should tell the client what can be done nex
 - `search`: link to search/filter endpoint
 - domain-specific links (e.g. for ctf challenge: `solves`)
 - affordances for allowed state-changing operations like `DELETE`, `PATCH`, `PUT`, or action-style `POST`
+
+### Simple Location Header
+
+For the exam, adding a location header to created objects is sufficient:
+
+```java
+import static org.springframework.hateoas.server.mvc.WebMvcLinkBuilder.*; // for linkTo
+
+@PostMapping
+public ResponseEntity<ArtistDto> createArtist(
+    @Valid @RequestBody CreateArtistCommand command
+) {
+    var created = artistService.create(command);
+    var link = linkTo(methodOn(ArtistController.class).getArtist(created.name())).toUri();
+
+    return ResponseEntity.created(link).body(created);
+}
+```
+
+For production enviorments there are more sophisticated HATEOS implementations via assemblers.
+> following sections of HATEOAS: exam 2026 winter semester: out of scope
 
 ### Single Resource Model
 
@@ -626,6 +592,7 @@ class ArtistControllerTest {
 The service is mocked. The controller is tested through HTTP.
 
 ### MockMvc Configuration
+> exam 2026 winter semester: out of scope
 
 ```java
 package at.spengergasse.sj2526pos1javaseed.presentation.api;
