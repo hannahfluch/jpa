@@ -179,7 +179,7 @@ public record Email(
 ) implements SingleValue<String> {
 
     public Email {
-        validate();
+        validate(value);
     }
 }
 ```
