@@ -897,3 +897,83 @@ Every entity that also has a repository and where it generally makes sense (does
 ```java
 private @Version Integer version;
 ```
+
+## JPQL
+
+The `@Query` annotation can be used to build more complex queries inside repositories.
+
+Queries use entity names and Java attributes, not database tables or columns
+
+```java
+@Query("select e from Employee e where e.salary > :minimum")
+List<Employee> findAboveSalary(@Param("minimum") BigDecimal minimum);
+```
+
+### Joins
+
+- join: only matching entries.
+- left join: retain entries without a match.
+- join fetch: also load the association.
+- distinct: remove duplicate results.
+
+```sql
+select distinct e
+from Employee e
+join e.projects p
+where p.name = :name
+```
+
+### Projections
+
+Constructor projections require the fully qualified class name and matching argument types.
+
+```java
+public record DepartmentStats(String name, Long count) {}
+```
+
+```sql
+select new com.example.DepartmentStats(d.name, count(e))
+from Department d
+left join d.employees e
+group by d.id, d.name
+having count(e) >= :minimum
+order by count(e) desc
+```
+
+### Aggregates
+
+| Function | Result |
+|---|---|
+| `count(...)` | `Long` |
+| `avg(...)` | `Double` |
+| `sum(...)` | Depends on numeric type |
+| `min(...)`, `max(...)` | Attribute type |
+
+### Useful expressions
+
+```sql
+e.name like :pattern
+e.salary between :minimum and :maximum
+e.department is null
+e.status in :statuses
+e.projects is empty
+size(e.projects) > :minimum
+:project member of e.projects
+```
+
+### Subqueries
+
+```sql
+select d from Department d
+where exists (
+    select e from Employee e
+    where e.department = d and e.salary > :minimum
+)
+```
+
+### Inheritance
+
+```sql
+select p from Person p                   -- includes subtypes
+select p from Person p where type(p) = Employee
+```
